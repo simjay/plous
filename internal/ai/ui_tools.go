@@ -152,5 +152,8 @@ func (op *operation) uiTool(ctx context.Context, args map[string]json.RawMessage
 	if len(body) > op.toolBytes() {
 		return feedback("UI result exceeds the delivery allowance")
 	}
-	return string(body), op.o.History.SaveUIResult(op.o.WorkspaceID, op.o.ConversationID, op.o.TurnID, "plous_view", original, body)
+	if err := op.o.History.SaveUIResult(op.o.WorkspaceID, op.o.ConversationID, op.o.TurnID, "plous_view", original, body); err != nil {
+		return "", errors.Join(agent.ErrEvidenceWrite, err)
+	}
+	return string(body), nil
 }

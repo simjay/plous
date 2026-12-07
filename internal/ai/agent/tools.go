@@ -11,6 +11,14 @@ import (
 // invalidating the session's tool authority.
 var ErrRequestCancelled = errors.New("tool request cancelled")
 
+// These causes may be shown to MCP clients. Underlying errors stay private.
+var (
+	ErrEvidenceWrite   = errors.New("Plous could not save tool evidence")
+	ErrHistoryRead     = errors.New("Plous could not read saved evidence")
+	ErrCapturedTarget  = errors.New("Plous could not open the captured cluster connection")
+	ErrEvidenceSession = errors.New("Plous could not open the evidence session")
+)
+
 // OnlyCancellation reports whether every cause matches the cancellation.
 // Joined evidence or integrity failures must remain visible.
 func OnlyCancellation(err, cancellation error) bool {

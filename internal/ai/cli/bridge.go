@@ -63,18 +63,16 @@ func (b *Bridge) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 }
 
 const (
+	maxConcurrentMCPCalls   = 16
+	tooManyCalls            = "Plous has too many in-flight tool requests. This call was not dispatched."
 	maxMCPRequestBytes      = 1 << 20
 	maxPendingCancellations = 64
 	toolAccessStopped       = "Plous tool access stopped after a tool failure. Reconnect the MCP client, or close and reopen the hosted session. Do not automatically retry active diagnostics; their remote outcome may be unknown."
 )
 
-func (b *Bridge) serveRPC(w http.ResponseWriter, r *http.Request, keepTransportOpen bool) {
+func (b *Bridge) serveRPC(w http.ResponseWriter, r *http.Request, stdio bool) {
 	if r.URL.Path != "/mcp" || subtle.ConstantTimeCompare([]byte(r.Header.Get("Authorization")), []byte("Bearer "+b.token)) != 1 || r.Header.Get("Origin") != "" {
 		http.Error(w, "unauthorized", http.StatusUnauthorized)
-		return
-	}
-	if !keepTransportOpen && b.ctx.Err() != nil {
-		http.Error(w, "session closed", http.StatusGone)
 		return
 	}
 	if r.Method != http.MethodPost {
@@ -141,7 +139,7 @@ func (b *Bridge) serveRPC(w http.ResponseWriter, r *http.Request, keepTransportO
 			version = "1"
 		}
 		protocol := "2025-03-26"
-		if keepTransportOpen {
+		if stdio {
 			protocol = stdioProtocol(req.Params)
 		}
 		result = map[string]any{"protocolVersion": protocol, "capabilities": map[string]any{"tools": map[string]any{}}, "serverInfo": map[string]string{"name": "plous", "version": version}, "instructions": b.Instructions}
@@ -156,7 +154,7 @@ func (b *Bridge) serveRPC(w http.ResponseWriter, r *http.Request, keepTransportO
 		result = map[string]any{"tools": list}
 	case "tools/call":
 		if b.ctx.Err() != nil {
-			rpcErr = map[string]any{"code": -32000, "message": toolAccessStopped}
+			rpcErr = b.stoppedError()
 			break
 		}
 		var p struct {
@@ -173,6 +171,12 @@ func (b *Bridge) serveRPC(w http.ResponseWriter, r *http.Request, keepTransportO
 			b.mu.Unlock()
 			cancel()
 			rpcErr = map[string]any{"code": -32600, "message": "tool request identity already used"}
+			break
+		}
+		if len(b.active) >= maxConcurrentMCPCalls {
+			b.mu.Unlock()
+			cancel()
+			rpcErr = map[string]any{"code": -32001, "message": tooManyCalls}
 			break
 		}
 		b.seen[callID] = true
@@ -213,7 +217,7 @@ func (b *Bridge) serveRPC(w http.ResponseWriter, r *http.Request, keepTransportO
 		}
 		if err != nil {
 			b.cancel(err)
-			rpcErr = map[string]any{"code": -32000, "message": toolAccessStopped}
+			rpcErr = b.stoppedError()
 			break
 		}
 		result = map[string]any{"content": []any{map[string]string{"type": "text", "text": string(body)}}, "isError": false}
@@ -228,6 +232,24 @@ func (b *Bridge) serveRPC(w http.ResponseWriter, r *http.Request, keepTransportO
 		response["result"] = result
 	}
 	_ = json.NewEncoder(w).Encode(response)
+}
+
+func (b *Bridge) stoppedError() map[string]any {
+	cause := context.Cause(b.ctx)
+	message := toolAccessStopped
+	switch {
+	case agent.OnlyCancellation(cause, context.Canceled):
+		message = "The tool session was interrupted. " + toolAccessStopped
+	case agent.OnlyCancellation(cause, context.DeadlineExceeded):
+		message = "The tool deadline expired. " + toolAccessStopped
+	}
+	for _, reason := range []error{agent.ErrEvidenceWrite, agent.ErrHistoryRead, agent.ErrCapturedTarget, agent.ErrEvidenceSession} {
+		if errors.Is(cause, reason) {
+			message = reason.Error() + ". " + toolAccessStopped
+			break
+		}
+	}
+	return map[string]any{"code": -32000, "message": message}
 }
 
 func canonicalID(raw json.RawMessage) string {

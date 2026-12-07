@@ -490,6 +490,7 @@ current-context: staging
             "name": "kubernetes_read", "arguments": dict(args, operation="get", name="blocked"),
         })
         self.assertTrue(self.read_started.wait(5), "The fixture read never started")
+        self.assertEqual(self.rpc(process, "while-reading", "ping"), {})
         self.send(process, None, "notifications/cancelled", {"requestId": 1})
         response = self.response(process, "cancelled tools/call")
         self.assertEqual((response["id"], response["error"]["code"]), (1, -32800))

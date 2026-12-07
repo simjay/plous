@@ -16,10 +16,7 @@ import (
 	"github.com/simjay/plous/internal/ai/agent"
 )
 
-const (
-	maxConcurrentMCPCalls = 16
-	mcpWriteTimeout       = 15 * time.Second
-)
+const mcpWriteTimeout = 15 * time.Second
 
 // ServeStdio adapts newline-delimited MCP to the same protocol handler as the
 // private native bridge. On disconnect it stops host services before waiting
@@ -105,7 +102,7 @@ func ServeStdio(ctx context.Context, input io.ReadCloser, output io.Writer, tool
 		default:
 			// Keep reading so cancellations can reach calls occupying the slots.
 			if canonicalID(request.ID) != "" {
-				replyError(request.ID, -32001, "Plous has too many in-flight tool requests. This call was not dispatched.")
+				replyError(request.ID, -32001, tooManyCalls)
 			} else {
 				process(raw)
 			}

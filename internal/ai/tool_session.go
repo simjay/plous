@@ -19,7 +19,7 @@ import (
 type toolSession struct {
 	op       *operation
 	ctx      context.Context
-	cancel   context.CancelFunc
+	cancel   context.CancelCauseFunc
 	gate     chan struct{}
 	external bool
 }
@@ -27,7 +27,7 @@ type toolSession struct {
 var _ agent.Tools = (*toolSession)(nil)
 
 func newToolSession(ctx context.Context, op *operation) *toolSession {
-	ctx, cancel := context.WithCancel(ctx)
+	ctx, cancel := context.WithCancelCause(ctx)
 	return &toolSession{op: op, ctx: ctx, cancel: cancel, gate: make(chan struct{}, 1)}
 }
 
@@ -41,7 +41,7 @@ func (s *toolSession) Call(requestCtx context.Context, call agent.ToolCall, maxB
 			agent.OnlyCancellation(err, requestCtx.Err()) {
 			err = fmt.Errorf("%w: %w", agent.ErrRequestCancelled, requestCtx.Err())
 		} else if err != nil {
-			s.cancel()
+			s.cancel(err)
 		}
 		if acquired {
 			<-s.gate
@@ -55,9 +55,14 @@ func (s *toolSession) Call(requestCtx context.Context, call agent.ToolCall, maxB
 	case s.gate <- struct{}{}:
 		acquired = true
 	case <-ctx.Done():
-		return nil, ctx.Err()
+		if s.ctx.Err() == nil {
+			return nil, ctx.Err()
+		}
 	}
 	if err := s.ctx.Err(); err != nil {
+		if s.external {
+			return nil, context.Cause(s.ctx)
+		}
 		return nil, err
 	}
 	if err := ctx.Err(); err != nil {
@@ -75,7 +80,7 @@ func (s *toolSession) Call(requestCtx context.Context, call agent.ToolCall, maxB
 }
 
 func (s *toolSession) Close() {
-	s.cancel()
+	s.cancel(context.Canceled)
 	s.gate <- struct{}{}
 	defer func() { <-s.gate }()
 }
@@ -121,13 +126,16 @@ func (op *operation) toolResult(ctx context.Context, call aimodel.ToolCall, befo
 	if tool.kind == historyTool {
 		reply, r, readErr = op.historyTool(ctx, marshal(args))
 		if readErr != nil && !errors.Is(readErr, errReadDenied) {
-			return "", readErr
+			if ctx.Err() != nil && agent.OnlyCancellation(readErr, ctx.Err()) {
+				return "", readErr
+			}
+			return "", errors.Join(agent.ErrHistoryRead, readErr)
 		}
 	} else {
 		if tool.kind == runTool && op.o.Debug.Allows(stringArgument(args, "operation")) {
 			// A durable intent must precede dispatch of an active operation.
 			if err := op.o.History.SaveToolIntent(op.o.WorkspaceID, op.o.ConversationID, op.o.TurnID, call); err != nil {
-				return "", err
+				return "", errors.Join(agent.ErrEvidenceWrite, err)
 			}
 			beforeEffect()
 		}
@@ -140,6 +148,9 @@ func (op *operation) toolResult(ctx context.Context, call aimodel.ToolCall, befo
 			r.Facts["error"] = observation.Text(op.redact(readErr.Error()))
 		} else if r.Validate() != nil {
 			return "", readErr
+		} else if tool.kind == readTool && ctx.Err() == nil && agent.OnlyCancellation(readErr, context.DeadlineExceeded) {
+			// The integration's read budget expired. Deliver the saved timeout or partial result.
+			readErr = nil
 		}
 	}
 	projected, err := op.redactJSON(marshal(r))
@@ -152,7 +163,7 @@ func (op *operation) toolResult(ctx context.Context, call aimodel.ToolCall, befo
 	// Persist before exposing facts. Storage failure is fatal, never a successful tool response.
 	saved, err := op.o.History.SaveObservation(op.o.WorkspaceID, op.o.ConversationID, op.o.TurnID, call.Name, call.Args, r)
 	if err != nil {
-		return "", err
+		return "", errors.Join(agent.ErrEvidenceWrite, err)
 	}
 	receipt = saved.Ref
 	op.historyAccess.PermitSaved(op.o.ConversationID, saved.Sequence)

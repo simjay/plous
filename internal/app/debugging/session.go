@@ -206,7 +206,7 @@ func (s *standaloneTools) Call(ctx context.Context, call agent.ToolCall, maxByte
 				Settings: map[string]string{"context": target.Context, "namespace": target.Namespace}},
 		}
 		if err := s.store.EnsureScope(scope); err != nil {
-			return nil, err
+			return nil, errors.Join(agent.ErrEvidenceSession, err)
 		}
 		scopeJSON, _ := json.Marshal(connections)
 		session, err := ai.OpenExternalTools(s.ctx, ai.Options{
@@ -214,7 +214,7 @@ func (s *standaloneTools) Call(ctx context.Context, call agent.ToolCall, maxByte
 			ScopeContext: string(scopeJSON), Connections: connections, Debug: s.config.policy,
 		})
 		if err != nil {
-			return nil, err
+			return nil, errors.Join(agent.ErrEvidenceSession, err)
 		}
 		s.target, s.session = target, session
 	}

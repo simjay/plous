@@ -4,6 +4,8 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"fmt"
+	"io"
 	"net/http"
 	"os"
 	"os/exec"
@@ -18,6 +20,7 @@ import (
 	"github.com/simjay/plous/internal/ai/agent"
 	"github.com/simjay/plous/internal/ai/cli"
 	journal "github.com/simjay/plous/internal/ai/history"
+	kubecommon "github.com/simjay/plous/internal/integrations/kubernetes/common"
 	"github.com/simjay/plous/internal/integrations/observation"
 	"github.com/simjay/plous/internal/workspace"
 )
@@ -226,6 +229,95 @@ func TestProductionToolsAndMCPAgreeOnSavedEvidence(t *testing.T) {
 			for _, s := range saved {
 				if s.Projection == nil || s.Projection.Validate() != nil {
 					t.Fatal("invalid saved observation", s)
+				}
+			}
+		})
+	}
+}
+
+func TestReadDeadlineKeepsMCPUsable(t *testing.T) {
+	for _, transport := range []string{"stdio", "http"} {
+		t.Run(transport, func(t *testing.T) {
+			var rows atomic.Int32
+			op := deliveryFixture(t, func(w http.ResponseWriter, r *http.Request) {
+				if r.URL.Path == "/api/v1" {
+					deliveryDiscovery(w)
+					return
+				}
+				deliveryPods(w, 2, "")
+			}, func(kubecommon.Resource, map[string]any, map[string]observation.Value, time.Time) (bool, error) {
+				if rows.Add(1) == 2 {
+					return false, context.DeadlineExceeded
+				}
+				return false, nil
+			})
+			ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+			defer cancel()
+			session := newToolSession(ctx, op)
+			session.external = true
+			defer session.Close()
+
+			var exchange func([]byte) io.ReadCloser
+			if transport == "http" {
+				bridge, err := cli.OpenBridge(ctx, session, "fixture")
+				if err != nil {
+					t.Fatal(err)
+				}
+				defer bridge.Close()
+				exchange = func(frame []byte) io.ReadCloser {
+					req, err := http.NewRequestWithContext(ctx, "POST", bridge.URL, bytes.NewReader(frame))
+					if err != nil {
+						t.Fatal(err)
+					}
+					req.Header.Set("Authorization", bridge.Authorization())
+					resp, err := http.DefaultClient.Do(req)
+					if err != nil {
+						t.Fatal(err)
+					}
+					return resp.Body
+				}
+			} else {
+				input, send := io.Pipe()
+				receive, output := io.Pipe()
+				done := make(chan error, 1)
+				go func() { done <- cli.ServeStdio(ctx, input, output, session, "fixture", "1", "", nil); output.Close() }()
+				defer func() {
+					send.Close()
+					receive.Close()
+					if err := <-done; err != nil {
+						t.Error(err)
+					}
+				}()
+				exchange = func(frame []byte) io.ReadCloser {
+					if _, err := fmt.Fprintln(send, string(frame)); err != nil {
+						t.Fatal(err)
+					}
+					return io.NopCloser(receive)
+				}
+			}
+			for id, want := range []string{"partial", "completed"} {
+				call := deliveryRead()
+				frame := marshal(map[string]any{"jsonrpc": "2.0", "id": id, "method": "tools/call", "params": map[string]any{"name": call.Name, "arguments": call.Args}})
+				body := exchange(frame)
+				var reply struct {
+					Result struct{ Content []struct{ Text string } }
+					Error  json.RawMessage
+				}
+				err := json.NewDecoder(body).Decode(&reply)
+				body.Close()
+				if err != nil || len(reply.Result.Content) != 1 {
+					t.Fatal(err, string(reply.Error))
+				}
+				var result observation.Delivery
+				if err := json.Unmarshal([]byte(reply.Result.Content[0].Text), &result); err != nil {
+					t.Fatal(err)
+				}
+				if result.Observation == nil || result.Page == nil || result.Observation.Outcome != want || result.Page.Returned != id+1 || result.Ref == "" {
+					t.Fatal(result)
+				}
+				saved, err := op.o.History.TurnEvidence(ctx, op.o.WorkspaceID, op.o.ConversationID, op.o.TurnID)
+				if err != nil || len(saved) != id+1 || saved[id].Ref != result.Ref {
+					t.Fatal(saved, err)
 				}
 			}
 		})

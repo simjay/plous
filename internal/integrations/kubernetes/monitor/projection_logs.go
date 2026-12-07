@@ -51,6 +51,7 @@ func (e *Projector) workloadLogSnapshot(ctx context.Context, c Command, result o
 	result.Partial("selected log excerpts, not complete log history")
 	podResource := resources[1]
 	remaining, observed, failed := c.MaxBytes, 0, 0
+	var stopped error
 	for i, pod := range pods {
 		if i == MaxAgentLogSources || remaining == 0 {
 			break
@@ -83,7 +84,10 @@ func (e *Projector) workloadLogSnapshot(ctx context.Context, c Command, result o
 		}
 		if readErr != nil {
 			var failure *observation.ReadFailure
-			if ctx.Err() != nil || !errors.As(readErr, &failure) {
+			if readErr == context.DeadlineExceeded {
+				stopped = readErr
+				failure = &observation.ReadFailure{Message: "The read timed out."}
+			} else if ctx.Err() != nil || !errors.As(readErr, &failure) {
 				return result, readErr
 			}
 			row.Facts["read_status"], row.Facts["error"] = observation.Text("failed"), observation.Text(e.sanitizeText(failure.Error()))
@@ -95,6 +99,9 @@ func (e *Projector) workloadLogSnapshot(ctx context.Context, c Command, result o
 			observed++
 		}
 		result.Rows = append(result.Rows, row)
+		if stopped != nil {
+			break
+		}
 	}
 	result.Coverage.Observed = len(result.Rows)
 	result.Facts["sources_observed"], result.Facts["sources_failed"] = observation.Number(int64(observed)), observation.Number(int64(failed))
@@ -103,8 +110,8 @@ func (e *Projector) workloadLogSnapshot(ctx context.Context, c Command, result o
 	if failed > 0 {
 		result.Partial("some Pod logs were unavailable")
 	}
-	if skipped > 0 {
+	if skipped > 0 && stopped == nil {
 		result.Partial("Pod or combined log byte limit reached")
 	}
-	return result, result.Validate()
+	return result, errors.Join(stopped, result.Validate())
 }

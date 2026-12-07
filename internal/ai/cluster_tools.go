@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 
+	"github.com/simjay/plous/internal/ai/agent"
 	argo "github.com/simjay/plous/internal/integrations/argo/monitor"
 	flux "github.com/simjay/plous/internal/integrations/flux/monitor"
 	helmtool "github.com/simjay/plous/internal/integrations/helm/monitor"
@@ -61,7 +62,7 @@ func (op *operation) readKubernetesCommand(ctx context.Context, captured Connect
 	if executor == nil {
 		if captured.TargetCaptured && captured.Target == nil {
 			op.mu.Unlock()
-			return observation.Result{}, errors.New("the captured connection is unavailable; reselect it before retrying")
+			return observation.Result{}, agent.ErrCapturedTarget
 		}
 		target := captured.Target
 		var e error
@@ -70,12 +71,12 @@ func (op *operation) readKubernetesCommand(ctx context.Context, captured Connect
 		}
 		if e != nil {
 			op.mu.Unlock()
-			return observation.Result{}, errors.New("could not resolve the captured Kubernetes connection")
+			return observation.Result{}, agent.ErrCapturedTarget
 		}
 		client, e := kubernetes.NewTarget(target, namespace)
 		if e != nil {
 			op.mu.Unlock()
-			return observation.Result{}, errors.New("could not open the captured Kubernetes connection")
+			return observation.Result{}, agent.ErrCapturedTarget
 		}
 		if scope.Namespace == "" {
 			scope.Namespace = client.Namespace
@@ -83,7 +84,7 @@ func (op *operation) readKubernetesCommand(ctx context.Context, captured Connect
 		executor, e = kubernetes.NewProjector(client, scope, argo.ProjectFacts, flux.ProjectFacts)
 		if e != nil {
 			op.mu.Unlock()
-			return observation.Result{}, e
+			return observation.Result{}, errors.Join(agent.ErrCapturedTarget, e)
 		}
 		if op.kube == nil {
 			op.kube = map[string]*kubernetes.Projector{}
@@ -106,7 +107,7 @@ func (op *operation) readHelm(ctx context.Context, captured Connection, args map
 		namespace = command.Namespace
 	}
 	if captured.TargetCaptured && captured.Target == nil {
-		return observation.Result{}, errors.New("the captured connection is unavailable; reselect it before retrying")
+		return observation.Result{}, agent.ErrCapturedTarget
 	}
 	config := helmtool.Config{Target: captured.Target, ConnectionID: captured.ConnectionID, Context: captured.Context, Namespace: namespace, Kubeconfig: captured.Path, Driver: captured.Driver}
 	preliminary := config
@@ -128,12 +129,12 @@ func (op *operation) readHelm(ctx context.Context, captured Connection, args map
 		client, e := helmtool.New(config)
 		if e != nil {
 			op.mu.Unlock()
-			return observation.Result{}, e
+			return observation.Result{}, errors.Join(agent.ErrCapturedTarget, e)
 		}
 		executor, e = helmtool.NewProjector(client, namespace)
 		if e != nil {
 			op.mu.Unlock()
-			return observation.Result{}, e
+			return observation.Result{}, errors.Join(agent.ErrCapturedTarget, e)
 		}
 		if op.helm == nil {
 			op.helm = map[string]*helmtool.Projector{}
@@ -167,18 +168,18 @@ func (op *operation) debugTool(ctx context.Context, captured Connection, args ma
 		return empty, denyRead(err)
 	}
 	if captured.TargetCaptured && captured.Target == nil {
-		return empty, errors.New("captured Kubernetes target is unavailable")
+		return empty, agent.ErrCapturedTarget
 	}
 	target := captured.Target
 	if target == nil {
 		target, err = kubecommon.ResolveTarget(captured.Path, captured.Context, namespace)
 		if err != nil {
-			return empty, errors.New("could not resolve captured Kubernetes target")
+			return empty, agent.ErrCapturedTarget
 		}
 	}
 	client, err := kubernetes.NewTarget(target, namespace)
 	if err != nil {
-		return empty, errors.New("could not initialize captured Kubernetes target")
+		return empty, agent.ErrCapturedTarget
 	}
 	return client.Debug(ctx, operation, command, op.o.Debug, captured.ConnectionID)
 }

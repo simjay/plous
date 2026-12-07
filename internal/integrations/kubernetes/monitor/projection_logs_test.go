@@ -1,19 +1,25 @@
 package monitor
 
 import (
+	"context"
+	"errors"
 	"fmt"
 	"net/http"
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 )
 
 func TestWorkloadLogProjectionOwnershipIdentityAndBounds(t *testing.T) {
-	for _, condition := range []string{"complete", "denied", "missing-container", "replaced-before", "replaced-after", "source-limit", "byte-limit"} {
+	for _, condition := range []string{"complete", "denied", "missing-container", "replaced-before", "replaced-after", "source-limit", "byte-limit", "timeout"} {
 		t.Run(condition, func(t *testing.T) {
 			count := 2
+			if condition == "timeout" {
+				count = 3
+			}
 			if condition == "source-limit" {
 				count = MaxAgentLogSources + 1
 			}
@@ -51,6 +57,10 @@ func TestWorkloadLogProjectionOwnershipIdentityAndBounds(t *testing.T) {
 					if strings.HasSuffix(name, "/log") {
 						name = strings.TrimSuffix(name, "/log")
 						logReads.Add(1)
+						if condition == "timeout" && name == "pod-01" {
+							<-r.Context().Done()
+							return
+						}
 						if name == fmt.Sprintf("pod-%02d", count) {
 							t.Error("collected logs from overlapping labels without ownership")
 						}
@@ -88,8 +98,18 @@ func TestWorkloadLogProjectionOwnershipIdentityAndBounds(t *testing.T) {
 			if condition == "byte-limit" {
 				command.MaxBytes = 3
 			}
-			got, err := projector.Execute(t.Context(), command)
-			if err != nil || got.Outcome != "partial" || got.Coverage.Complete {
+			ctx := t.Context()
+			if condition == "timeout" {
+				var cancel context.CancelFunc
+				ctx, cancel = context.WithTimeout(ctx, 2*time.Second)
+				defer cancel()
+			}
+			got, err := projector.Execute(ctx, command)
+			var wantErr error
+			if condition == "timeout" {
+				wantErr = context.DeadlineExceeded
+			}
+			if !errors.Is(err, wantErr) || got.Outcome != "partial" || got.Coverage.Complete {
 				t.Fatal(got, err)
 			}
 			if got.Facts["owned_pods"].String() != fmt.Sprint(count) {
@@ -100,6 +120,11 @@ func TestWorkloadLogProjectionOwnershipIdentityAndBounds(t *testing.T) {
 			case "denied", "missing-container", "replaced-before", "replaced-after":
 				wantObserved--
 				wantFailed = 1
+			case "timeout":
+				wantObserved, wantFailed, wantSkipped = 1, 1, 1
+				if len(got.Rows) != 2 || got.Rows[0].Facts["excerpt"].String() != "hello\n" || got.Rows[1].Facts["excerpt"].Text != nil {
+					t.Fatal(got.Rows)
+				}
 			case "source-limit":
 				wantObserved = MaxAgentLogSources
 				wantSkipped = 1
@@ -112,7 +137,7 @@ func TestWorkloadLogProjectionOwnershipIdentityAndBounds(t *testing.T) {
 					t.Fatalf("%s: %s want %d", key, got.Facts[key].String(), want)
 				}
 			}
-			if wantFailed > 0 && got.Rows[0].Facts["excerpt"].Text != nil {
+			if wantFailed > 0 && condition != "timeout" && got.Rows[0].Facts["excerpt"].Text != nil {
 				t.Fatal("failed identity leaked log excerpt", got.Rows[0])
 			}
 			if int(logReads.Load()) > MaxAgentLogSources {

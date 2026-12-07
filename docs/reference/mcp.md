@@ -110,8 +110,8 @@ See [AI implementation](../contributing/ai-assistant.md#runtime-structure) for t
 
 Request IDs must be strings or integers. A tool-call ID cannot be reused in the same session. Inspect tool content for errors even when transport succeeds.
 
-Unsupported methods return JSON-RPC errors. After a fatal tool failure, later calls receive a closed-session response.
+Unsupported methods return JSON-RPC errors. Both transports accept up to 16 concurrent tool requests and immediately report excess requests as busy. Ping and cancellation remain available while tools are busy. After a fatal tool failure, later calls report that access stopped and include the failure category when available.
 
-Cancelling a read leaves the external session usable when Plous saves the required evidence and cancellation is the only error. Interrupting a view change or active diagnostic after dispatch can require reopening the session. For standalone tool failures, check the server's stderr after disconnect for the exit diagnostic.
+A read that reaches its internal deadline returns the saved timeout or partial evidence. The next read can use the same connection. Cancelling a read leaves the external session usable when Plous saves the required evidence and cancellation is the only error. Interrupting a view change or active diagnostic after dispatch can require reopening the session. For standalone tool failures, check the server's stderr after disconnect for the exit diagnostic.
 
 Schemas use an object root with operation-specific constraints under `dependentSchemas`. See the [bridge](../../internal/ai/cli/bridge.go), [launch configuration](../../internal/ai/cli/terminal_config.go), and [client checks](../contributing/ai-assistant.md#verify-follow-ups-and-history) for implementation details.

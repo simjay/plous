@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"strings"
 	"testing"
 	"time"
 
@@ -81,7 +82,7 @@ func TestStdioSharesDiscoveryAndCancelsInFlightCalls(t *testing.T) {
 		t.Fatal("cancelled call succeeded", r)
 	}
 	write(`{"jsonrpc":"2.0","id":"later","method":"tools/call","params":{"name":"run","arguments":{}}}`)
-	if r := next(); r["id"] != "later" || r["error"] == nil || r["error"].(map[string]any)["message"] != toolAccessStopped {
+	if r := next(); r["id"] != "later" || r["error"] == nil || !strings.Contains(r["error"].(map[string]any)["message"].(string), "The tool session was interrupted.") {
 		t.Fatal("revoked tool did not return a correlated error", r)
 	}
 	write(`{"jsonrpc":"2.0","id":"ping","method":"ping"}`)
@@ -107,7 +108,7 @@ func (f blockingTools) Definitions() []agent.Tool { return nil }
 func (f blockingTools) Call(ctx context.Context, _ agent.ToolCall, _ int) (json.RawMessage, error) {
 	f.started <- struct{}{}
 	<-ctx.Done()
-	return nil, ctx.Err()
+	return nil, agent.ErrRequestCancelled
 }
 
 func TestStdioSaturationStillReadsCancellation(t *testing.T) {

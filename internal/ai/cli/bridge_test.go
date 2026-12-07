@@ -28,7 +28,7 @@ func (f *fixtureTools) Definitions() []agent.Tool {
 func (f *fixtureTools) Call(ctx context.Context, call agent.ToolCall, maxBytes int) (json.RawMessage, error) {
 	f.calls.Add(1)
 	if f.fail {
-		return nil, errors.New("evidence save failed")
+		return nil, errors.Join(agent.ErrEvidenceWrite, errors.New("private storage detail"))
 	}
 	return json.RawMessage(`{"ref":"record:fixture:saved","count":3}`), nil
 }
@@ -71,7 +71,10 @@ func TestBridgeAuthorityAndFatalFailure(t *testing.T) {
 	if _, out := call(b.token, "3", "tools/call"); out["error"] == nil || b.ctx.Err() == nil || ctx.Err() != nil {
 		t.Fatal("fatal failure did not revoke only tool access", out)
 	}
-	if status, _ := call(b.token, "4", "tools/call"); status != 410 || tools.calls.Load() != 2 {
+	if _, out := call(b.token, "ping", "ping"); out["result"] == nil {
+		t.Fatal("ping failed after tool revocation", out)
+	}
+	if _, out := call(b.token, "4", "tools/call"); !strings.Contains(fmt.Sprint(out["error"]), agent.ErrEvidenceWrite.Error()) || strings.Contains(fmt.Sprint(out), "private storage detail") || tools.calls.Load() != 2 {
 		t.Fatal("closed turn acquired evidence")
 	}
 }

@@ -19,7 +19,7 @@ import (
 	"k8s.io/client-go/rest"
 )
 
-func deliveryFixture(t *testing.T, handler http.HandlerFunc) *operation {
+func deliveryFixture(t *testing.T, handler http.HandlerFunc, projections ...kubernetes.ResourceProjection) *operation {
 	t.Helper()
 	o, _ := workspaceFixture(t)
 	server := httptest.NewServer(handler)
@@ -28,7 +28,7 @@ func deliveryFixture(t *testing.T, handler http.HandlerFunc) *operation {
 	if err != nil {
 		t.Fatal(err)
 	}
-	projector, err := kubernetes.NewProjector(client, kubernetes.CommandScope{ConnectionID: "east", Context: "fixture", Namespace: "payments"})
+	projector, err := kubernetes.NewProjector(client, kubernetes.CommandScope{ConnectionID: "east", Context: "fixture", Namespace: "payments"}, projections...)
 	if err != nil {
 		t.Fatal(err)
 	}

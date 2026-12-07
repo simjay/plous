@@ -149,7 +149,7 @@ func TestExternalCancellationCannotMaskEvidenceFailure(t *testing.T) {
 	if !errors.Is(err, context.Canceled) || !errors.Is(err, failure) || errors.Is(err, agent.ErrRequestCancelled) {
 		t.Fatal("cancellation masked an evidence failure", err)
 	}
-	if _, err = session.Call(t.Context(), deliveryRead(), 65536); !errors.Is(err, context.Canceled) {
+	if _, err = session.Call(t.Context(), deliveryRead(), 65536); !errors.Is(err, failure) {
 		t.Fatal("evidence failure left tool access available", err)
 	}
 }
